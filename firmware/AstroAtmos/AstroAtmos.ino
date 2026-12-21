@@ -55,6 +55,7 @@ struct SiteAngle {
   unsigned resolutionTenths;
 };
 bool parseSiteAngle(const String& reply, bool longitude, SiteAngle& angle);
+bool parseSiteElevation(const String& reply, double& elevation);
 
 Adafruit_BMP5xx pressureSensor;
 Adafruit_SHT4x airSensor;
@@ -267,6 +268,14 @@ String cachedMountReport;
 uint32_t lastMountAttempt = 0;
 uint32_t lastMountSuccess = 0;
 bool lastMountPollOk = false;
+float polledMountTemp;
+float polledMountPressure;
+uint32_t healthSitePollAt;
+uint32_t healthSiteRevision;
+bool healthSiteValid;
+bool healthElevationValid;
+SiteAngle healthSiteLat{}, healthSiteLon{};
+double healthSiteElevation;
 
 void pollMount() {
   lastMountAttempt = millis();
@@ -282,7 +291,6 @@ void pollMount() {
   const String mountInfo = readEmulatorField(client, ":Ginfo#");
   const String refractionTemp = readEmulatorField(client, ":GRTMP#");
   const String refractionPressure = readEmulatorField(client, ":GRPRS#");
-  client.stop();
 
   int mountStatus = -1;
   int slewFlag = -1;
@@ -317,6 +325,18 @@ void pollMount() {
   report += String(mountPressure, 1);
   report += " hPa\n";
 
+  polledMountTemp = mountTemp;
+  polledMountPressure = mountPressure;
+  if (operatingMode != '2' &&
+      (!healthSitePollAt || healthSiteRevision != outputRevision ||
+       millis() - healthSitePollAt >= 60000)) {
+    healthSitePollAt = millis();
+    healthSiteRevision = outputRevision;
+    const bool latOk = parseSiteAngle(readEmulatorField(client, ":Gt#"), false, healthSiteLat);
+    const bool lonOk = parseSiteAngle(readEmulatorField(client, ":Gg#"), true, healthSiteLon);
+    healthSiteValid = latOk && lonOk;
+    healthElevationValid = parseSiteElevation(readEmulatorField(client, ":Gev#"), healthSiteElevation);
+  }
   cachedMountReport = report;
   lastMountSuccess = millis();
   lastMountPollOk = true;
@@ -1045,6 +1065,8 @@ constexpr uint32_t mountClockPollMs = 3000;
 constexpr unsigned clockEvidenceNeeded = 5;
 uint32_t lastMountClockPoll;
 uint32_t mountClockSamples;
+uint32_t lastClockSampleAt;
+char lastClockSampleSource;
 unsigned clockEvidenceCount;
 int clockEvidenceSign;
 int64_t lastMountClockOffsetUs;
@@ -1450,6 +1472,8 @@ void serviceMountClockComparison(bool mountLinkReady) {
   const int64_t midpoint = before + (after - before) / 2;
   lastMountClockOffsetUs = midpoint + referenceOffsetUs - mountEpochUs;
   lastMountClockUncertaintyUs = referenceUncertaintyUs + lastMountClockRttUs / 2 + 864;
+  lastClockSampleAt = millis();
+  lastClockSampleSource = activeSource;
   ++mountClockSamples;
   if (clockVerificationPending) {
     const int64_t improvementUs = llabs(offsetBeforeClockWrite) - llabs(lastMountClockOffsetUs);
@@ -1934,6 +1958,132 @@ void registerSitePage() {
 }
 
 
+bool healthStartup = true;
+bool healthAirOk;
+bool healthPressureOk;
+
+void appendSystemHealth(String& page) {
+  const uint32_t now = millis();
+  const bool mountEnabled = operatingMode != '0';
+  const bool mountFresh = lastMountPollOk && now - lastMountSuccess < 25000;
+  const bool weatherFresh = weatherSampleValid && now - weatherSampleAt < maxWeatherSampleAgeMs;
+  const bool gpsReady = stableSiteFix();
+  int64_t referenceOffset, referenceUncertainty;
+  char referenceSource = 0;
+  const bool referenceReady = timingActive &&
+      chooseClockReference(referenceOffset, referenceUncertainty, referenceSource);
+  const bool clockEnabled = mountEnabled &&
+      (timingActive || (operatingMode == '3' && clockPolicy == '1'));
+  bool allGood = true;
+  String rows;
+  auto row = [&](const char* name, bool enabled, bool good, const String& detail) {
+    if (enabled && !good) {
+      allGood = false;
+    }
+    rows += "<li><strong>";
+    rows += name;
+    rows += "</strong> &middot; ";
+    rows += !enabled ? "Off" : good ? "Good" : "Unverified";
+    rows += " &middot; ";
+    rows += detail;
+    rows += "</li>";
+  };
+
+  row("Weather sensors", true, weatherFresh && healthAirOk && healthPressureOk,
+      !healthAirOk ? (healthPressureOk ? "SHT45 unavailable" : "SHT45 and BMP581 unavailable")
+                   : !healthPressureOk ? "BMP581 unavailable"
+                   : weatherFresh ? "Temperature, humidity and station pressure fresh" : "Readings stale");
+  row("Mount link", mountEnabled, mountFresh, mountFresh ? "Recent poll" : "No fresh mount reply");
+
+  const unsigned fields = operatingMode == '3' ? weatherFields - '0' : operatingMode == '2' ? 3 : 0;
+  const bool pollAfterWrite = now - lastMountSuccess <= now - lastAutoWeatherAttempt;
+  const bool weatherMatches = (!pollAfterWrite ||
+      ((!(fields & 1) || fabs(polledMountTemp - round(lastVerifiedAir * 10) / 10) < 0.06) &&
+       (!(fields & 2) || fabs(polledMountPressure - round(lastVerifiedPressure * 10) / 10) < 0.06)));
+  const bool weatherGood = mountFresh && weatherFresh && weatherVerified &&
+      lastWeatherAttemptPassed && weatherMatches;
+  row("Mount weather", fields != 0, weatherGood,
+      !fields ? "Weather writes disabled" : !mountFresh || !weatherFresh ? "Waiting for fresh data" :
+      !weatherVerified || !lastWeatherAttemptPassed ? "No successful recent write verification" :
+      !weatherMatches ? "Mount values differ from last verified write" : "Write readback verified");
+
+  const bool siteEnabled = mountEnabled && operatingMode != '2';
+  row("GPS position", true, gpsReady, gpsReady ? "Stable 3D fix" : "Waiting for stable 3D fix");
+  const bool siteFresh = healthSiteValid && healthSiteRevision == outputRevision &&
+      now - healthSitePollAt < 90000;
+  String siteDetail = !siteEnabled ? "Site comparison disabled" : !gpsReady ? "Waiting for stable GPS" :
+      "No fresh mount site readback";
+  bool siteMatches = false;
+  if (siteEnabled && mountFresh && siteFresh && gpsReady) {
+    const double metersPerDegree = 111195.0;
+    const double lonScale = cos((siteLat + healthSiteLat.degrees) * PI / 360.0);
+    const double north = (siteLat - healthSiteLat.degrees) * metersPerDegree;
+    const double east = siteAngleDifference(siteLon, -healthSiteLon.degrees) * metersPerDegree * lonScale;
+    const double rounding = hypot(healthSiteLat.resolutionTenths,
+        healthSiteLon.resolutionTenths * lonScale) * metersPerDegree / 72000.0;
+    const double distance = hypot(north, east);
+    siteMatches = distance <= 25.0 + rounding;
+    siteDetail = siteMatches
+        ? (distance > 25.0 ? "Within mount coordinate precision" : "Within site tolerance")
+        : "Outside site tolerance";
+    siteDetail += String(" (") + String(distance, 0) + " m apart)";
+    if (healthElevationValid) {
+      siteDetail += " | GPS minus mount elevation " + String(siteElevation - healthSiteElevation, 1) + " m";
+    }
+  }
+  row("Mount site", siteEnabled, siteMatches, siteDetail);
+
+  int64_t latestPpsUs = 0;
+  portENTER_CRITICAL(&ppsLock);
+  if (ppsEdges) {
+    latestPpsUs = ppsHistory[(ppsEdges - 1) % ppsHistorySize].us;
+  }
+  portEXIT_CRITICAL(&ppsLock);
+  const int64_t ppsAgeUs = esp_timer_get_time() - latestPpsUs;
+  const bool ppsFresh = latestPpsUs && ppsAgeUs >= 0 && ppsAgeUs < 2200000;
+  row("GPS pulse", clockEnabled && clockSource != '1', ppsFresh,
+      !clockEnabled || clockSource == '1' ? "GPS timing not selected" :
+      ppsFresh ? "Recent qualified PPS edge" : "No recent qualified PPS edge");
+
+  row("Time reference", clockEnabled, referenceReady,
+      !clockEnabled ? "Clock comparison inactive" : !referenceReady ? "Waiting for qualified time" :
+      referenceSource == 'G' ? "GPS/PPS qualified" : "NTP qualified");
+  const bool clockFresh = mountFresh && referenceReady && mountClockSamples &&
+      lastClockSampleSource == referenceSource && now - lastClockSampleAt < 10000;
+  const int64_t threshold = clockThresholdMs * 1000LL;
+  const int64_t absOffset = llabs(lastMountClockOffsetUs);
+  const bool clockGood = clockFresh && !clockWriteHeld && !clockVerificationPending &&
+      absOffset + lastMountClockUncertaintyUs <= threshold;
+  String clockDetail = !clockEnabled ? "Clock comparison inactive" : clockWriteHeld ? "Correction held after failed verification" :
+      clockVerificationPending ? "Waiting for correction readback" : !clockFresh ? "No fresh clock comparison" :
+      clockGood ? "Within tolerance" : absOffset - lastMountClockUncertaintyUs > threshold ?
+      "Outside tolerance" : "Inconclusive at selected tolerance";
+  if (clockEnabled && clockFresh) {
+    clockDetail += String(" | ") + String(lastMountClockOffsetUs / 1000.0, 1) +
+        " +/- " + String(lastMountClockUncertaintyUs / 1000.0, 1) + " ms";
+  }
+  if (clockEnabled && clockPolicy == '1' && !clockGood && !clockWriteHeld &&
+      !clockVerificationPending && clockFresh && absOffset - lastMountClockUncertaintyUs > threshold) {
+    clockDetail += " | Automatic corrections require the mount to be parked";
+  }
+  const bool clockInconclusive = clockEnabled && clockFresh && !clockGood &&
+      !clockWriteHeld && !clockVerificationPending &&
+      absOffset - lastMountClockUncertaintyUs <= threshold;
+  const bool otherChecksGood = allGood;
+  row("Mount clock", clockEnabled, clockGood, clockDetail);
+
+  const bool needsAttention = otherChecksGood && clockInconclusive;
+  const char* color = allGood ? "#166534" : healthStartup || needsAttention ? "#854d0e" : "#991b1b";
+  const char* label = allGood ? "Good" : healthStartup ? "Starting" : needsAttention ? "Check clock" : "Fault";
+  page += "<section><h2>System health</h2><strong style='color:";
+  page += color;
+  page += "'>";
+  page += label;
+  page += "</strong><ul>";
+  page += rows;
+  page += "</ul><p><a href='/timing'>Timing diagnostics</a></p></section>";
+}
+
 void setup() {
   Serial.begin(115200);
 
@@ -1970,9 +2120,11 @@ void setup() {
       "<meta http-equiv='refresh' content='5'>"
       "<title>AstroAtmos</title></head>"
       "<body style='font:1rem system-ui;margin:2rem'>"
-      "<h1>AstroAtmos</h1><p>"
+      "<h1>AstroAtmos</h1>"
     );
     page += F("<p><a href='/settings'>Settings</a> | <a href='/wifi'>Wi-Fi</a> | <a href='/site'>Site setup</a> | <a href='/outputs'>Mount outputs</a></p>");
+    appendSystemHealth(page);
+    page += "<p>";
     page += latestReport;
     page += F("</p><pre style='white-space:pre-wrap'>");
 
@@ -2032,10 +2184,13 @@ void sampleWeather(uint32_t now, char* airReport, char* pressureReport) {
   sensors_event_t temperature{};
   const bool airOk = airReady && airSensor.getEvent(&humidity, &temperature);
   const bool pressureOk = pressureReady && pressureSensor.performReading();
-  weatherSampleValid = airOk && pressureOk &&
-      isfinite(temperature.temperature) && temperature.temperature >= -60.0f &&
-      temperature.temperature <= 60.0f && isfinite(pressureSensor.pressure) &&
+  const bool temperatureOk = airOk && isfinite(temperature.temperature) &&
+      temperature.temperature >= -60.0f && temperature.temperature <= 60.0f;
+  healthAirOk = temperatureOk && isfinite(humidity.relative_humidity) &&
+      humidity.relative_humidity >= 0.0f && humidity.relative_humidity <= 100.0f;
+  healthPressureOk = pressureOk && isfinite(pressureSensor.pressure) &&
       pressureSensor.pressure >= 300.0f && pressureSensor.pressure <= 1100.0f;
+  weatherSampleValid = temperatureOk && healthPressureOk;
 
   if (weatherSampleValid) {
     const double air = temperature.temperature;
@@ -2141,6 +2296,9 @@ void loop() {
     Serial.println(WiFi.localIP());
   }
   wifiWasConnected = wifiConnected;
+  if (healthStartup && millis() >= 180000) {
+    healthStartup = false;
+  }
   statusServer.handleClient();
   if (restartPending) {
     if (millis() - restartAt >= 750) {
@@ -2188,11 +2346,10 @@ void loop() {
   }
 
   snprintf(latestReport, sizeof(latestReport),
-           "%s | %s | GPS %s | NMEA +%lu | PPS +%lu (raw +%lu) | Uptime %lus",
+           "%s | %s | GPS %s | NMEA +%lu | PPS +%lu (raw +%lu)",
            airReport, pressureReport, gpsStatus, messages - lastMessages,
            static_cast<unsigned long>(edges - lastPpsEdges),
-           static_cast<unsigned long>(rawEdges - lastRawPpsEdges),
-           static_cast<unsigned long>(now / 1000));
+           static_cast<unsigned long>(rawEdges - lastRawPpsEdges));
 
   Serial.println(latestReport);
   lastMessages = messages;

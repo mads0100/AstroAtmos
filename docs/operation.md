@@ -1,5 +1,14 @@
 # Operation
 
+## System health
+
+The dashboard shows **Starting** while checks are gathering evidence during the first three minutes after boot. It shows **Good** as soon as all enabled checks pass. After the startup grace period it shows **Check clock** in yellow if the other checks pass and the clock measurement overlaps the tolerance boundary. An actual out-of-tolerance measurement, failed correction verification, or another unverified enabled check still shows **Fault**. Each row gives the reason. The headline is a diagnostic summary and does not control the mount.
+
+The mount site comparison uses read-only queries about once a minute. It shows the horizontal separation and, when available, GPS minus mount elevation. The horizontal check allows 25 m plus the rounding implied by the controller's coordinate format. A separation above 25 m that passes because of this allowance is labeled **Within mount coordinate precision**. Site changes still require manual commissioning.
+
+The clock row is active during timing diagnostics or automatic parked correction. A clock reading is within tolerance when its full uncertainty interval fits inside the selected tolerance. A working GPS pulse or qualified NTP reference is shown separately from the mount clock result.
+
+
 ## Join Wi-Fi
 
 On an unconfigured unit, join the device-specific **AstroAtmos-Setup-…** network with password `astroatmos`. Open [the setup page](http://192.168.4.1/wifi), sign in with **admin / astroatmos**, enter a 2.4 GHz Wi-Fi network and choose an admin password of at least 12 characters. The setup hotspot closes once the device joins or after five minutes. Find the assigned address in the router's client list or in the USB serial output at 115200 baud.
