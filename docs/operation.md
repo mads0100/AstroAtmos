@@ -4,7 +4,7 @@
 
 The dashboard shows **Starting** while checks are gathering evidence during the first three minutes after boot. It shows **Good** as soon as all enabled checks pass. After the startup grace period it shows **Check clock** in yellow if the other checks pass and the clock measurement overlaps the tolerance boundary. An actual out-of-tolerance measurement, failed correction verification, or another unverified enabled check still shows **Fault**. Each row gives the reason. The headline is a diagnostic summary and does not control the mount.
 
-The mount site comparison uses read-only queries about once a minute. It shows the horizontal separation and, when available, GPS minus mount elevation. The horizontal check allows 25 m plus the rounding implied by the controller's coordinate format. A separation above 25 m that passes because of this allowance is labeled **Within mount coordinate precision**. Site changes still require manual commissioning.
+The mount site comparison uses read-only queries about once a minute and requests ultra-precision on its own connection. It shows the horizontal separation and, when available, GPS minus mount elevation. The horizontal check allows 25 m plus the rounding implied by the controller's coordinate format. A separation above 25 m that passes because of this allowance is labeled **Within mount coordinate precision**. Site changes still require manual commissioning.
 
 The clock row is active during timing diagnostics or automatic parked correction. A clock reading is within tolerance when its full uncertainty interval fits inside the selected tolerance. A working GPS pulse or qualified NTP reference is shown separately from the mount clock result.
 
@@ -37,7 +37,7 @@ In **Mount outputs**, choose temperature, pressure, both or off. The firmware ev
 
 ## Site and time
 
-In **Site commissioning → Site setup**, wait for two minutes of qualifying GPS fixes. Compare the GPS proposal with the saved mount site. With the mount parked, confirm the preview and click **Apply GPS site once**. Choose GPS elevation only if you want it to replace the mount's existing elevation. Leave automatic site pushes in other clients off when commissioning through AstroAtmos.
+In **Site commissioning → Site setup**, wait for two minutes of qualifying GPS fixes. Compare the GPS proposal with the saved mount site. Commissioning requires latitude and longitude readback to 0.1 arcsecond before sending either coordinate. It verifies each write at that same precision. With the mount parked, confirm the preview and click **Apply GPS site once**. Choose GPS elevation only if you want it to replace the mount's existing elevation. Leave automatic site pushes in other clients off when commissioning through AstroAtmos.
 
 Clock correction defaults to **Compare only**. Start **GPS / PPS timing** from Settings to open the timing and mount-offset diagnostics. **Mount outputs** offers NTP, GPS/PPS or Auto and a 1–1000 ms correction threshold. **Correct when parked** requires **Push to mount**, a qualified source, and repeated measurements beyond the threshold and their uncertainty. Corrections are relative, capped at 250 ms, and held if subsequent readback cannot verify improvement. The 100 ms default is a prototype setting. No automatic absolute clock set is implemented. GPS/PPS currently needs NTP to label the first UTC second after boot. Compare-only is appropriate when MW4 or another client owns the mount clock.
 

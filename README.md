@@ -6,6 +6,7 @@ AstroAtmos is a standalone ESP32-C3 weather and GPS accessory for 10Micron mount
 
 - [Hardware and parts](hardware/BOM.md)
 - [Wiring, printing and assembly](docs/assembly.md)
+- [AstroAtmos.ino](firmware/AstroAtmos/AstroAtmos.ino) is the primary firmware sketch.
 - [Firmware build, first flash and browser updates](docs/firmware.md)
 - [Daily use, field networking and troubleshooting](docs/operation.md)
 - [Qualification results and remaining checks](docs/qualification.md)

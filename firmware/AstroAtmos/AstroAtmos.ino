@@ -56,6 +56,7 @@ struct SiteAngle {
 };
 bool parseSiteAngle(const String& reply, bool longitude, SiteAngle& angle);
 bool parseSiteElevation(const String& reply, double& elevation);
+constexpr unsigned siteUltraPrecisionTenths = 1;
 
 Adafruit_BMP5xx pressureSensor;
 Adafruit_SHT4x airSensor;
@@ -332,10 +333,15 @@ void pollMount() {
        millis() - healthSitePollAt >= 60000)) {
     healthSitePollAt = millis();
     healthSiteRevision = outputRevision;
-    const bool latOk = parseSiteAngle(readEmulatorField(client, ":Gt#"), false, healthSiteLat);
-    const bool lonOk = parseSiteAngle(readEmulatorField(client, ":Gg#"), true, healthSiteLon);
-    healthSiteValid = latOk && lonOk;
-    healthElevationValid = parseSiteElevation(readEmulatorField(client, ":Gev#"), healthSiteElevation);
+    healthSiteValid = false;
+    healthElevationValid = false;
+    // U2 has no reply and applies only to this connection.
+    if (client.print(":U2#") == 4) {
+      const bool latOk = parseSiteAngle(readEmulatorField(client, ":Gt#"), false, healthSiteLat);
+      const bool lonOk = parseSiteAngle(readEmulatorField(client, ":Gg#"), true, healthSiteLon);
+      healthSiteValid = latOk && lonOk;
+      healthElevationValid = parseSiteElevation(readEmulatorField(client, ":Gev#"), healthSiteElevation);
+    }
   }
   cachedMountReport = report;
   lastMountSuccess = millis();
@@ -1798,7 +1804,8 @@ bool connectSiteMount(WiFiClient& client) {
   return WiFi.status() == WL_CONNECTED && !provisioningAp && !tryingNetwork &&
          !pendingNetwork && !restartPending &&
          client.connect(mountHost.c_str(), mountPort, 500) &&
-         readEmulatorField(client, ":GVP#").equalsIgnoreCase("10micron GM1000HPS");
+         readEmulatorField(client, ":GVP#").equalsIgnoreCase("10micron GM1000HPS") &&
+         client.print(":U2#") == 4;
 }
 
 bool applySiteAngle(WiFiClient& client, bool longitude, double input,
@@ -1875,7 +1882,11 @@ void registerSitePage() {
           page += "<p>Mount latitude: " + String(lat.degrees, 7) +
                   " | Mount longitude: " + String(-lon.degrees, 7) +
                   " | Mount elevation: " + String(elevation, 1) + " m</p>";
-          previewValid = true;
+          previewValid = lat.resolutionTenths == siteUltraPrecisionTenths &&
+                         lon.resolutionTenths == siteUltraPrecisionTenths;
+          if (!previewValid) {
+            page += "<p>Mount reply is coarse. Commissioning requires ultra-precision readback.</p>";
+          }
         }
       }
     }
@@ -1914,8 +1925,11 @@ void registerSitePage() {
     const bool latOk = parseSiteAngle(readEmulatorField(client, ":Gt#"), false, oldLat);
     const bool lonOk = parseSiteAngle(readEmulatorField(client, ":Gg#"), true, oldLon);
     const bool altitudeOk = parseSiteElevation(readEmulatorField(client, ":Gev#"), oldElevation);
-    if (!latOk || !lonOk || !altitudeOk) {
-      statusServer.send(409, "text/plain", "Site write blocked: current site could not be verified.\n");
+    if (!latOk || !lonOk || !altitudeOk ||
+        oldLat.resolutionTenths != siteUltraPrecisionTenths ||
+        oldLon.resolutionTenths != siteUltraPrecisionTenths) {
+      statusServer.send(409, "text/plain",
+          "Site write blocked: current site requires ultra-precision coordinate readback and valid elevation.\n");
       return;
     }
 
@@ -1925,9 +1939,11 @@ void registerSitePage() {
     const double elevation = siteElevation;
     const bool useGpsElevation = statusServer.arg("gpsElevation") == "1";
     String report;
-    bool ok = applySiteAngle(client, false, lat, oldLat.resolutionTenths, report);
+    healthSitePollAt = 0;
+    healthSiteValid = false;
+    bool ok = applySiteAngle(client, false, lat, siteUltraPrecisionTenths, report);
     if (ok) {
-      ok = applySiteAngle(client, true, westLon, oldLon.resolutionTenths, report);
+      ok = applySiteAngle(client, true, westLon, siteUltraPrecisionTenths, report);
     } else {
       report += "Longitude: skipped after latitude failure.\n";
     }
