@@ -1375,7 +1375,9 @@ void maybeCorrectParkedClock(char source, int64_t measuredOffset, int64_t uncert
   }
   const int64_t safeUs = llabs(measuredOffset) - uncertainty;
   const long stepMs = safeUs > 250000 ? 250 : static_cast<long>(safeUs / 1000);
-  if (stepMs < 1) {
+  // Independent before/after reads each contribute measurement uncertainty.
+  if (stepMs * 1000LL <= 2 * uncertainty) {
+    lastClockWrite = "Clock correction deferred: proposed step is too small to verify at current latency.";
     return;
   }
   char command[20];
@@ -1406,6 +1408,11 @@ void serviceMountClockComparison(bool mountLinkReady) {
     clockWriteHeld = false;
     lastMountClockPoll = mountClockSamples = 0;
     resetClockEvidence("Mount target changed. Waiting for a fresh clock read.");
+  }
+  if (clockVerificationPending && millis() - lastClockWriteAt >= 30000) {
+    clockVerificationPending = false;
+    clockWriteHeld = true;
+    lastClockWrite += " Readback could not verify a reduction. Corrections paused until settings are saved again.";
   }
   if (!timingActive || !mountLinkReady || operatingMode == '0') {
     resetClockEvidence("Mount clock comparison is inactive.");
@@ -1445,17 +1452,12 @@ void serviceMountClockComparison(bool mountLinkReady) {
   lastMountClockUncertaintyUs = referenceUncertaintyUs + lastMountClockRttUs / 2 + 864;
   ++mountClockSamples;
   if (clockVerificationPending) {
-    const uint32_t sinceWrite = millis() - lastClockWriteAt;
     const int64_t improvementUs = llabs(offsetBeforeClockWrite) - llabs(lastMountClockOffsetUs);
     const int64_t combinedUncertainty = uncertaintyBeforeClockWrite + lastMountClockUncertaintyUs;
     if (activeSource == clockWriteSource && improvementUs > combinedUncertainty &&
         improvementUs >= appliedClockStepUs / 2) {
       clockVerificationPending = false;
       lastClockWrite += " Readback verified a reduction in offset.";
-    } else if (sinceWrite >= 30000) {
-      clockVerificationPending = false;
-      clockWriteHeld = true;
-      lastClockWrite += " Readback could not verify a reduction. Corrections paused until settings are saved again.";
     }
     return;
   }
