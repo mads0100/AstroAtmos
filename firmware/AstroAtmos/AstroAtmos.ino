@@ -11,6 +11,8 @@
 #include <Update.h>
 #include <esp_random.h>
 
+#include "LinkRecovery.h"
+
 // Pure matcher. A UTC label can only select one recent, independently dated edge.
 #include <stdint.h>
 
@@ -814,6 +816,7 @@ constexpr uint32_t wifiRecoveryDelayMs = 60000;
 uint32_t setupOpenedAt;
 uint32_t wifiOfflineAt;
 bool recoveryOffered = false;
+LinkRecovery linkRecovery;
 String candidateAdminPassword;
 String savedNetwork;
 String candidateNetwork;
@@ -903,6 +906,24 @@ void serviceNetworks() {
     }
     if (provisioningAp && now - setupOpenedAt >= setupWindowMs) {
       closeSetupNetwork();
+    }
+    // Do not rely on the core's reconnect chain alone. See LinkRecovery.h.
+    if (validNetwork(savedNetwork)) {
+      const bool hold = restartPending || uploadStarted ||
+                        (provisioningAp && WiFi.softAPgetStationNum() > 0);
+      const LinkAction action = linkRecoveryStep(
+          linkRecovery, now, WiFi.isConnected(),
+          WiFi.localIP() != IPAddress(0, 0, 0, 0), hold);
+      if (action == LinkAction::Rejoin) {
+        Serial.printf("Wi-Fi offline for %lu s. Rejoin attempt %lu.\n",
+                      static_cast<unsigned long>((now - linkRecovery.offlineSinceMs) / 1000),
+                      static_cast<unsigned long>(linkRecovery.rejoins));
+        connectNetwork(savedNetwork);
+      } else if (action == LinkAction::Restart) {
+        Serial.println("Wi-Fi offline for 15 minutes. Restarting.");
+        restartAt = now;
+        restartPending = true;
+      }
     }
   }
 
